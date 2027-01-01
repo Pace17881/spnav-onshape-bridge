@@ -142,6 +142,10 @@ Then continue from step 2 of the checklist above.
 
 The default motion sensitivity is 0.35 (35% of the original bridge speed),
 applied to rotation, translation and zoom. Accepted values are 0.01 to 10.
+Panning is relative to the view - the same deflection moves the same share
+of the screen whether you're zoomed in on a screw or looking at the whole
+assembly - and all motion is scaled by elapsed time, so speed stays even
+however busy the browser is.
 This setting belongs to the bridge and therefore applies equally in Firefox
 and Chromium. Button-triggered view resets are unaffected. The default is a
 starting point for tuning, not a calibration to FreeCAD.
@@ -165,6 +169,26 @@ and becomes the new default on future runs.
 previously browser-saved value, but it also doesn't overwrite that saved
 value - the next run without `--sensitivity` picks the browser-saved one
 back up.
+
+## Navigation mode: Object or Fly
+
+The gear panel also has an **Object / Fly** switch, applied live and saved
+like the sensitivity (`nav-mode.conf` under `--state-dir`):
+
+- **Object** (default): you hold the model. Push the puck right and the
+  model moves right; twist it and the model turns around its centre.
+- **Fly**: you are the camera. Push right and the camera moves right (the
+  model slides left); push forward to fly in; twist to turn your view in
+  place instead of orbiting the model. By default roll is suppressed so
+  the horizon stays level; untick **Level horizon** (shown in Fly mode) to
+  roll freely. Works best with Onshape's perspective view - in
+  orthographic view, flying forward can only act as a zoom, so there
+  turning is scaled with the zoom instead: unchanged with the whole model
+  in view, proportionally gentler the further you zoom in, so a twist
+  sweeps the same share of the screen at any zoom.
+
+At startup: `--nav-mode object` or `--nav-mode fly`, with the same
+precedence rules as `--sensitivity` above.
 
 ## Known limitation: Firefox extension
 

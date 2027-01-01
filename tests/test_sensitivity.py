@@ -1,5 +1,6 @@
-"""Black-box tests for the GET/POST /spnav/sensitivity endpoint in src/main.c
-(handle_sensitivity_request()) and its persistence across restarts.
+"""Black-box tests for the GET/POST /spnav/sensitivity and /spnav/nav-mode
+endpoints in src/main.c (handle_sensitivity_request(),
+handle_nav_mode_request()) and their persistence across restarts.
 
 Uses tests/test_daemon (see test_cli.py's docstring for why: identical
 main.o, just a stubbed spacenavd connection so no real device is needed).
@@ -156,8 +157,68 @@ def test_persisted_value_survives_restart_but_cli_flag_wins():
         assert float(conf.read_text().strip()) == 0.6
 
 
+def test_nav_mode_endpoint_and_persistence():
+    with tempfile.TemporaryDirectory(prefix="spnav-test-") as state:
+        ca = state + "/ca.crt.pem"
+        proc, port = start_daemon(state)
+        try:
+            status, _ = request(port, ca, "GET", "/spnav/nav-mode", origin=None)
+            assert status == 403
+
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert status == 200 and body == {"mode": "object", "lock_horizon": True}
+
+            status, body = request(port, ca, "POST", "/spnav/nav-mode", body={"mode": "fly"})
+            assert status == 200 and body["mode"] == "fly"
+
+            for bad in ("camera", "", 1, None):
+                status, _ = request(port, ca, "POST", "/spnav/nav-mode", body={"mode": bad})
+                assert status == 400, bad
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert body["mode"] == "fly", "rejected value must not have applied"
+
+            # horizon lock on its own, leaving the mode alone
+            status, body = request(port, ca, "POST", "/spnav/nav-mode", body={"lock_horizon": False})
+            assert status == 200 and body == {"mode": "fly", "lock_horizon": False}
+            for bad in ({"lock_horizon": "no"}, {"lock_horizon": 0}, {},
+                        {"mode": "fly", "lock_horizon": None}):
+                status, _ = request(port, ca, "POST", "/spnav/nav-mode", body=bad)
+                assert status == 400, bad
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert body == {"mode": "fly", "lock_horizon": False}
+            assert pathlib.Path(state, "nav-mode.conf").read_text().split() == ["fly", "horizon=free"]
+        finally:
+            stop_daemon(proc)
+
+        proc, port = start_daemon(state)
+        try:
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert body == {"mode": "fly", "lock_horizon": False}
+        finally:
+            stop_daemon(proc)
+
+        # --nav-mode wins for the mode, the saved horizon setting still loads
+        proc, port = start_daemon(state, "--nav-mode", "object")
+        try:
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert body == {"mode": "object", "lock_horizon": False}
+        finally:
+            stop_daemon(proc)
+        assert pathlib.Path(state, "nav-mode.conf").read_text().split() == ["fly", "horizon=free"]
+
+        # a file from before the horizon setting existed still loads
+        pathlib.Path(state, "nav-mode.conf").write_text("fly\n")
+        proc, port = start_daemon(state)
+        try:
+            status, body = request(port, ca, "GET", "/spnav/nav-mode")
+            assert body == {"mode": "fly", "lock_horizon": True}
+        finally:
+            stop_daemon(proc)
+
+
 if __name__ == "__main__":
     test_default_sensitivity_and_origin_check()
     test_post_applies_live_and_rejects_out_of_range()
     test_persisted_value_survives_restart_but_cli_flag_wins()
-    print("sensitivity endpoint tests passed")
+    test_nav_mode_endpoint_and_persistence()
+    print("sensitivity/nav-mode endpoint tests passed")

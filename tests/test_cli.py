@@ -26,6 +26,7 @@ def test_help():
     assert r.returncode == 0
     assert "usage:" in r.stdout
     assert "--sensitivity" in r.stdout
+    assert "--nav-mode" in r.stdout
     assert "--verbose" in r.stdout
     assert "--doctor" in r.stdout
 
@@ -64,6 +65,16 @@ def test_sensitivity_validation():
         assert r.returncode == 0, good
 
 
+def test_nav_mode_validation():
+    for bad in ("camera", "FLY", "", "1"):
+        r = run("--nav-mode", bad)
+        assert r.returncode == 1, bad
+        assert "--nav-mode must be" in r.stderr, bad
+    for good in ("object", "fly"):
+        r = run("--nav-mode", good, "--help")
+        assert r.returncode == 0, good
+
+
 def test_doctor_runs_to_completion_and_reports_spacenavd_ok():
     with tempfile.TemporaryDirectory(prefix="spnav-test-") as state, \
          tempfile.TemporaryDirectory(prefix="spnav-test-home-") as home:
@@ -93,5 +104,6 @@ if __name__ == "__main__":
     test_unknown_argument_is_rejected()
     test_port_validation()
     test_sensitivity_validation()
+    test_nav_mode_validation()
     test_doctor_runs_to_completion_and_reports_spacenavd_ok()
     print("CLI tests passed")

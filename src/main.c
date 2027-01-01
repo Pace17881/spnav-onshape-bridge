@@ -82,6 +82,8 @@ struct client {
 static struct client clients[MAX_CLIENTS];
 static volatile sig_atomic_t g_running = 1;
 static float g_sensitivity = CONTROLLER_DEFAULT_SENSITIVITY;
+static enum controller_nav_mode g_nav_mode = CONTROLLER_DEFAULT_NAV_MODE;
+static int g_lock_horizon = CONTROLLER_DEFAULT_LOCK_HORIZON;
 static int g_verbose = 0;
 static char g_state_dir[512];
 
@@ -164,6 +166,54 @@ static void save_persisted_sensitivity(float val)
 		return;
 	}
 	fprintf(fp, "%g\n", (double)val);
+	fclose(fp);
+}
+
+/* Navigation mode (object/fly) and fly's horizon lock: same live-adjust +
+ * persist scheme as the sensitivity above, under GET/POST /spnav/nav-mode
+ * and nav-mode.conf - line 1 the mode, line 2 "horizon=locked|free". */
+static void nav_mode_conf_path(char *out, size_t outsz)
+{
+	snprintf(out, outsz, "%s/nav-mode.conf", g_state_dir);
+}
+
+static void load_persisted_nav_mode(int mode_from_cli)
+{
+	char path[600];
+	char line[32];
+	FILE *fp;
+
+	nav_mode_conf_path(path, sizeof path);
+	fp = fopen(path, "r");
+	if(!fp) {
+		return;
+	}
+	if(fgets(line, sizeof line, fp)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if(!mode_from_cli) {
+			controller_nav_mode_parse(line, &g_nav_mode); /* unknown content: keep default */
+		}
+	}
+	if(fgets(line, sizeof line, fp)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if(strcmp(line, "horizon=free") == 0) g_lock_horizon = 0;
+		else if(strcmp(line, "horizon=locked") == 0) g_lock_horizon = 1;
+	}
+	fclose(fp);
+}
+
+static void save_persisted_nav_mode(enum controller_nav_mode mode, int lock_horizon)
+{
+	char path[600];
+	FILE *fp;
+
+	nav_mode_conf_path(path, sizeof path);
+	fp = fopen(path, "w");
+	if(!fp) {
+		fprintf(stderr, "failed to save navigation mode to %s: %s\n", path, strerror(errno));
+		return;
+	}
+	fprintf(fp, "%s\nhorizon=%s\n", controller_nav_mode_name(mode), lock_horizon ? "locked" : "free");
 	fclose(fp);
 }
 
@@ -488,6 +538,8 @@ static void handle_ws_upgrade(struct client *cl, const struct http_request *req)
 		return;
 	}
 	controller_set_sensitivity(cl->ctrl, g_sensitivity);
+	controller_set_nav_mode(cl->ctrl, g_nav_mode);
+	controller_set_lock_horizon(cl->ctrl, g_lock_horizon);
 
 	fprintf(stderr, "client %s upgraded to WebSocket (origin: %s)\n", cl->peer, req->origin);
 	cl->phase = PHASE_WS;
@@ -561,6 +613,56 @@ static void handle_sensitivity_request(struct client *cl, const struct http_requ
 	send_http_response(cl, 200, "OK", hdr, respbody);
 }
 
+/* GET/POST /spnav/nav-mode, body {"mode": "object"|"fly", "lock_horizon":
+ * true|false} (either or both) - otherwise identical to
+ * handle_sensitivity_request() above. */
+static void handle_nav_mode_request(struct client *cl, const struct http_request *req,
+									 const char *body, size_t body_len)
+{
+	char hdr[512] = "Content-Type: application/json\r\n";
+	char respbody[96];
+
+	if(!origin_allowed(req->origin)) {
+		send_http_response(cl, 403, "Forbidden", NULL, "origin not allowed");
+		return;
+	}
+	append_cors_header(req, hdr, sizeof hdr);
+
+	if(strcmp(req->method, "POST") == 0) {
+		cJSON *root = cJSON_ParseWithLength(body, body_len);
+		cJSON *val = root ? cJSON_GetObjectItemCaseSensitive(root, "mode") : NULL;
+		cJSON *lock = root ? cJSON_GetObjectItemCaseSensitive(root, "lock_horizon") : NULL;
+		enum controller_nav_mode mode = g_nav_mode;
+		if((!val && !lock) ||
+				(val && (!cJSON_IsString(val) || controller_nav_mode_parse(val->valuestring, &mode) != 0)) ||
+				(lock && !cJSON_IsBool(lock))) {
+			cJSON_Delete(root);
+			send_http_response(cl, 400, "Bad Request", hdr,
+								"{\"error\":\"expected mode (\\\"object\\\" or \\\"fly\\\") "
+								"and/or lock_horizon (true or false)\"}");
+			return;
+		}
+		g_nav_mode = mode;
+		if(lock) g_lock_horizon = cJSON_IsTrue(lock);
+		cJSON_Delete(root);
+
+		for(int i = 0; i < MAX_CLIENTS; i++) {
+			if(clients[i].used && clients[i].ctrl) {
+				controller_set_nav_mode(clients[i].ctrl, g_nav_mode);
+				controller_set_lock_horizon(clients[i].ctrl, g_lock_horizon);
+			}
+		}
+		save_persisted_nav_mode(g_nav_mode, g_lock_horizon);
+	} else if(strcmp(req->method, "GET") != 0) {
+		send_http_response(cl, 405, "Method Not Allowed", hdr, "");
+		return;
+	}
+
+	snprintf(respbody, sizeof respbody, "{\"mode\": \"%s\", \"lock_horizon\": %s}",
+			 controller_nav_mode_name(g_nav_mode), g_lock_horizon ? "true" : "false");
+	send_http_response(cl, 200, "OK", hdr, respbody);
+}
+
 static void handle_http_request(struct client *cl, const struct http_request *req,
 								const char *body, size_t body_len)
 {
@@ -586,6 +688,8 @@ static void handle_http_request(struct client *cl, const struct http_request *re
 		send_http_response(cl, 200, "OK", hdr, body_resp);
 	} else if(strcmp(req->path, "/spnav/sensitivity") == 0) {
 		handle_sensitivity_request(cl, req, body, body_len);
+	} else if(strcmp(req->path, "/spnav/nav-mode") == 0) {
+		handle_nav_mode_request(cl, req, body, body_len);
 	} else {
 		send_http_response(cl, 404, "Not Found", NULL, "");
 	}
@@ -724,6 +828,7 @@ int main(int argc, char **argv)
 	int i;
 	int doctor_requested = 0;
 	int sensitivity_from_cli = 0;
+	int nav_mode_from_cli = 0;
 
 	for(i = 1; i < argc; i++) {
 		if(strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
@@ -750,6 +855,12 @@ int main(int argc, char **argv)
 				return 1;
 			}
 			sensitivity_from_cli = 1;
+		} else if(strcmp(argv[i], "--nav-mode") == 0 && i + 1 < argc) {
+			if(controller_nav_mode_parse(argv[++i], &g_nav_mode) != 0) {
+				fprintf(stderr, "--nav-mode must be \"object\" or \"fly\"\n");
+				return 1;
+			}
+			nav_mode_from_cli = 1;
 		} else if(strcmp(argv[i], "--state-dir") == 0 && i + 1 < argc) {
 			state_dir = argv[++i];
 		} else if(strcmp(argv[i], "--doctor") == 0) {
@@ -757,12 +868,15 @@ int main(int argc, char **argv)
 		} else if(strcmp(argv[i], "--verbose") == 0) {
 			g_verbose = 1;
 		} else if(strcmp(argv[i], "--help") == 0) {
-			printf("usage: %s [--host IP] [--port N] [--state-dir DIR] [--sensitivity FACTOR] [--verbose] [--doctor]\n", argv[0]);
+			printf("usage: %s [--host IP] [--port N] [--state-dir DIR] [--sensitivity FACTOR] [--nav-mode object|fly] [--verbose] [--doctor]\n", argv[0]);
 			printf("  --sensitivity: motion speed multiplier (default %.2f; 1 = original speed)\n",
 					(double)CONTROLLER_DEFAULT_SENSITIVITY);
 			printf("    also adjustable live from the browser overlay, which saves its value under\n"
 					"    --state-dir and becomes the new default on future runs where --sensitivity\n"
 					"    isn't passed explicitly\n");
+			printf("  --nav-mode: \"object\" (default: you move the model, it turns around its centre)\n"
+					"    or \"fly\" (you move the camera through the scene, horizon kept level);\n"
+					"    also switchable from the browser overlay, saved the same way as --sensitivity\n");
 			printf("  --verbose: log every incoming WAMP message (truncated), not just lifecycle events\n");
 			printf("  --doctor: check spacenavd/certificate/trust-store setup and exit\n");
 			return 0;
@@ -776,6 +890,7 @@ int main(int argc, char **argv)
 	if(!sensitivity_from_cli) {
 		load_persisted_sensitivity();
 	}
+	load_persisted_nav_mode(nav_mode_from_cli); /* horizon lock even if --nav-mode given */
 
 	if(doctor_requested) {
 		return run_doctor(state_dir);

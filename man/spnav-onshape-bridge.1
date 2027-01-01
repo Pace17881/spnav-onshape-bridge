@@ -7,6 +7,7 @@ spnav-onshape-bridge \- bridge spacenavd 3D-mouse events to Onshape's browser 3D
 [\fB\-\-port\fR \fIN\fR]
 [\fB\-\-state\-dir\fR \fIDIR\fR]
 [\fB\-\-sensitivity\fR \fIFACTOR\fR]
+[\fB\-\-nav\-mode\fR \fBobject\fR|\fBfly\fR]
 [\fB\-\-verbose\fR]
 .br
 .B spnav-onshape-bridge
@@ -47,8 +48,8 @@ TCP port to listen on, 1\-65535. Defaults to 8181.
 .TP
 \fB\-\-state\-dir\fR \fIDIR\fR
 Directory used to store the generated CA and leaf TLS certificates and
-keys, and the sensitivity value last set from the browser
-(\fBsensitivity.conf\fR). Defaults to \fB$STATE_DIRECTORY\fR when run as
+keys, and the sensitivity and navigation mode last set from the browser
+(\fBsensitivity.conf\fR, \fBnav\-mode.conf\fR). Defaults to \fB$STATE_DIRECTORY\fR when run as
 the shipped systemd \-\-user service, otherwise
 \fB$XDG_DATA_HOME/spnav-onshape-bridge\fR (or
 \fB~/.local/share/spnav-onshape-bridge\fR).
@@ -61,6 +62,16 @@ its value under \fB\-\-state\-dir\fR; that saved value becomes the new
 default on future runs where \fB\-\-sensitivity\fR isn't passed explicitly,
 but this flag always wins for the run it's passed on, and is never
 overwritten by the saved value.
+.TP
+\fB\-\-nav\-mode\fR \fBobject\fR|\fBfly\fR
+How puck motion maps to the view. \fBobject\fR (default): you move the
+model, which turns around its centre. \fBfly\fR: you move the camera
+through the scene \- all motion is inverted, rotation turns the camera
+around its own position, and the horizon is kept level (the overlay's
+\fBLevel horizon\fR checkbox turns that off to allow rolling). Also
+switchable from the browser overlay, saved and overridden the same way as
+\fB\-\-sensitivity\fR; the horizon setting is saved alongside and always
+loaded, even when \fB\-\-nav\-mode\fR is given.
 .TP
 \fB\-\-verbose\fR
 Log every incoming WAMP message (truncated to 200 bytes) to stderr, not
