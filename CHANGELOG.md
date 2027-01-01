@@ -3,6 +3,46 @@
 All notable changes to this project are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- **Fly navigation mode.** An Object / Fly switch in the gear panel (or
+  `--nav-mode object|fly` at startup). Object is the existing behaviour:
+  you move the model, it turns around its centre. Fly makes you the
+  camera: every motion is inverted, rotation turns the camera in place
+  around its own position, and roll is removed after every step so the
+  horizon stays level (world "up" is read from Onshape's `views.front`).
+  A **Level horizon** checkbox (Fly mode only; `lock_horizon` on the same
+  endpoint, second line of `nav-mode.conf`) turns that off for free roll.
+  In orthographic view, where forward can only zoom, turning is scaled by
+  view width / model size (capped at 1), so zooming in doesn't make it
+  twitchier.
+  Backed by a new `GET`/`POST /spnav/nav-mode` endpoint, saved as
+  `nav-mode.conf` under `--state-dir`, with the same live-apply and
+  CLI-wins-but-doesn't-overwrite rules as the sensitivity setting.
+
+### Changed
+- **Smoother, more even motion.** Each update is now scaled by the device
+  time it covers (spacenavd's per-event `period`, summed over events
+  coalesced while Onshape was busy, capped at 100 ms) instead of being one
+  fixed step per update - previously speed followed the browser's
+  momentary response time, which showed up as stutter. Model extents,
+  perspective and orthographic view extents are read once per gesture
+  instead of every update, cutting the browser round trips per update from
+  5-7 to 3-4. Rotation and zoom keep their speed at a given sensitivity.
+- **Pan speed is relative to the view.** Left/right/up/down (and
+  forward in perspective) now move a fraction of the visible width
+  (orthographic) or of the camera-to-model distance (perspective) per
+  second, instead of a fixed distance in model units, which was far too
+  fast when zoomed in on small parts. Applies to both navigation modes.
+
+### Fixed
+- The systemd `--user` unit never started for a source install via
+  `install.sh`: systemd resolves a bare `ExecStart=` name only against its
+  compiled-in search path, not `Environment=PATH=`, so the binary in
+  `~/.local/bin` was never found (`status=203/EXEC`). `install.sh` now adds
+  a drop-in that sets `ExecStart=` to the absolute path.
+
 ## [0.2.0] - 2026-09-29
 
 ### Added

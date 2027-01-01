@@ -9,7 +9,7 @@
 // @run-at       document-start
 // @noframes
 // @grant        none
-// @version      0.3.0
+// @version      0.4.1
 // @license      MIT
 // ==/UserScript==
 
@@ -32,10 +32,11 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 // small fixed-position overlay injected into the document itself, so it
 // stays open while the model underneath keeps responding to the mouse.
 //
-// Talks only to the bridge's own /spnav/sensitivity endpoint (GET to read
-// the current value, POST {"sensitivity": N} to change it) - unrelated to
-// the WAMP/3dconnexion protocol on the same port. See main.c's
-// handle_sensitivity_request(). Same-origin-checked there exactly like
+// Talks only to the bridge's own /spnav/sensitivity and /spnav/nav-mode
+// endpoints (GET to read the current value, POST {"sensitivity": N} /
+// {"mode": "object"|"fly", "lock_horizon": bool} to change it) - unrelated to the WAMP/3dconnexion
+// protocol on the same port. See main.c's handle_sensitivity_request() and
+// handle_nav_mode_request(). Same-origin-checked there exactly like
 // everything else the bridge serves, so this only works when injected into
 // an allowed Onshape document, same as the platform spoof.
 (function() {
@@ -79,6 +80,16 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 			'#spnav-sens-panel input[type=range] { width: 100%; }',
 			'#spnav-sens-panel .spnav-row { display: flex; justify-content: space-between; align-items: center; }',
 			'#spnav-sens-panel .spnav-status { margin-top: 6px; opacity: .7; font-size: 11px; }',
+			'#spnav-sens-panel .spnav-mode { display: flex; margin-top: 10px; border: 1px solid #555; border-radius: 4px; overflow: hidden; }',
+			'#spnav-sens-panel .spnav-mode button {',
+			'  flex: 1; background: transparent; color: #ddd; border: 0; padding: 4px 0;',
+			'  font: 12px sans-serif; cursor: pointer;',
+			'}',
+			'#spnav-sens-panel .spnav-mode button + button { border-left: 1px solid #555; }',
+			'#spnav-sens-panel .spnav-mode button.active { background: #4a6fa5; color: #fff; }',
+			'#spnav-sens-panel .spnav-horizon { display: none; margin-top: 8px; cursor: pointer; }',
+			'#spnav-sens-panel .spnav-horizon.shown { display: flex; align-items: center; gap: 6px; }',
+			'#spnav-sens-panel .spnav-horizon input { margin: 0; }',
 		].join('\n');
 		document.head.appendChild(style);
 	}
@@ -156,7 +167,7 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 		var panelW = 220, margin = 8;
 		var left = r.left - panelW - margin; // prefer opening to the left of the toggle
 		if(left < margin) left = Math.min(window.innerWidth - panelW - margin, r.right + margin);
-		var top = Math.min(r.top, window.innerHeight - 140 - margin);
+		var top = Math.min(r.top, window.innerHeight - 200 - margin);
 		panel.style.left = Math.max(margin, left) + 'px';
 		panel.style.top = Math.max(margin, top) + 'px';
 		panel.style.right = '';
@@ -166,7 +177,7 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 	function buildUi() {
 		var toggle = document.createElement('div');
 		toggle.id = 'spnav-sens-toggle';
-		toggle.title = 'spnav-onshape-bridge: mouse sensitivity (drag to move)';
+		toggle.title = 'spnav-onshape-bridge: mouse sensitivity and navigation mode (drag to move)';
 		toggle.textContent = '⚙'; // gear
 		applyPos(toggle, loadPos());
 
@@ -177,6 +188,14 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 			'<span id="spnav-sens-value"></span></div>' +
 			'<input type="range" id="spnav-sens-range" min="' + SLIDER_MIN + '" max="' + SLIDER_MAX +
 			'" step="' + SLIDER_STEP + '">' +
+			'<div class="spnav-mode" role="radiogroup" aria-label="Navigation mode">' +
+			'<button type="button" data-mode="object" role="radio" ' +
+			'title="You move the model; it turns around its centre">Object</button>' +
+			'<button type="button" data-mode="fly" role="radio" ' +
+			'title="You move the camera through the scene; horizon stays level">Fly</button>' +
+			'</div>' +
+			'<label class="spnav-horizon" title="Untick to allow rolling the camera">' +
+			'<input type="checkbox" id="spnav-horizon-lock"> Level horizon (no roll)</label>' +
 			'<div class="spnav-status" id="spnav-sens-status">loading...</div>';
 
 		document.body.appendChild(toggle);
@@ -199,6 +218,66 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 		var valueLabel = panel.querySelector('#spnav-sens-value');
 		var status = panel.querySelector('#spnav-sens-status');
 		var postTimer = null;
+		var modeButtons = panel.querySelectorAll('.spnav-mode button');
+		var horizonRow = panel.querySelector('.spnav-horizon');
+		var horizonBox = panel.querySelector('#spnav-horizon-lock');
+
+		// the horizon lock only means something in fly mode
+		function setModeButtons(mode) {
+			for(var i = 0; i < modeButtons.length; i++) {
+				var on = modeButtons[i].getAttribute('data-mode') === mode;
+				modeButtons[i].classList.toggle('active', on);
+				modeButtons[i].setAttribute('aria-checked', on ? 'true' : 'false');
+			}
+			horizonRow.classList.toggle('shown', mode === 'fly');
+		}
+
+		function applyModeState(data) {
+			setModeButtons(data.mode);
+			if(typeof data.lock_horizon === 'boolean') horizonBox.checked = data.lock_horizon;
+		}
+
+		function loadMode() {
+			fetch(BRIDGE_ORIGIN + '/spnav/nav-mode')
+				.then(function(r) { return r.json(); })
+				.then(applyModeState)
+				.catch(function() { /* reported via the sensitivity status line */ });
+		}
+
+		function postMode(change) {
+			fetch(BRIDGE_ORIGIN + '/spnav/nav-mode', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(change),
+			})
+				.then(function(r) { return r.json().then(function(data) { return [r.ok, data]; }); })
+				.then(function(res) {
+					if(res[0]) {
+						applyModeState(res[1]);
+						status.textContent = res[1].mode + ' mode' +
+							(res[1].mode === 'fly' && !res[1].lock_horizon ? ', free roll' : '') +
+							' - move the 3D mouse to test';
+					} else {
+						status.textContent = 'mode rejected by the bridge';
+						loadMode();
+					}
+				})
+				.catch(function() {
+					status.textContent = 'bridge not reachable - is it running?';
+				});
+		}
+
+		for(var mi = 0; mi < modeButtons.length; mi++) {
+			modeButtons[mi].addEventListener('click', function(ev) {
+				var mode = ev.currentTarget.getAttribute('data-mode');
+				setModeButtons(mode); // optimistic; corrected from the response
+				postMode({ mode: mode });
+			});
+		}
+
+		horizonBox.addEventListener('change', function() {
+			postMode({ lock_horizon: horizonBox.checked });
+		});
 
 		function setValueLabel(v) {
 			valueLabel.textContent = Number(v).toFixed(2);
@@ -206,6 +285,7 @@ console.log('[spnav-onshape-bridge] navigator.platform ->', navigator.platform);
 
 		function loadCurrent() {
 			status.textContent = 'loading...';
+			loadMode();
 			fetch(BRIDGE_ORIGIN + '/spnav/sensitivity')
 				.then(function(r) { return r.json(); })
 				.then(function(data) {

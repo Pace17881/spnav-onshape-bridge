@@ -41,6 +41,25 @@ void controller_destroy(struct controller *c);
  * Returns -1 for invalid values, leaving the previous setting unchanged. */
 int controller_set_sensitivity(struct controller *c, float sensitivity);
 
+/* How puck motion maps to the view, named after 3Dconnexion's driver modes:
+ *  OBJECT: you hold the model - it moves/turns the way you push/twist the
+ *          puck, rotating around the model's centre (the original behaviour).
+ *  FLY:    you are the camera - every motion is inverted relative to OBJECT,
+ *          rotation turns the camera in place around its own position, and
+ *          roll is removed after every step so the horizon stays level. */
+enum controller_nav_mode { NAV_MODE_OBJECT = 0, NAV_MODE_FLY = 1 };
+#define CONTROLLER_DEFAULT_NAV_MODE NAV_MODE_OBJECT
+
+void controller_set_nav_mode(struct controller *c, enum controller_nav_mode mode);
+
+/* Fly mode only: nonzero (default) removes roll after every step so the
+ * horizon stays level; zero lets you roll freely. */
+#define CONTROLLER_DEFAULT_LOCK_HORIZON 1
+void controller_set_lock_horizon(struct controller *c, int lock);
+/* "object" / "fly"; parse returns -1 (leaving *out alone) for anything else */
+const char *controller_nav_mode_name(enum controller_nav_mode mode);
+int controller_nav_mode_parse(const char *name, enum controller_nav_mode *out);
+
 /* Feed one complete incoming WAMP JSON text message (already unwrapped from
  * its WS frame). Returns 0 normally, -1 on an unrecoverable protocol
  * violation (caller should close the connection). */
