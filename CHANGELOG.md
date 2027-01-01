@@ -3,6 +3,15 @@
 All notable changes to this project are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+- The systemd `--user` unit never started for a source install via
+  `install.sh`: systemd resolves a bare `ExecStart=` name only against its
+  compiled-in search path, not `Environment=PATH=`, so the binary in
+  `~/.local/bin` was never found (`status=203/EXEC`). `install.sh` now adds
+  a drop-in that sets `ExecStart=` to the absolute path.
+
 ## [0.2.0] - 2026-09-29
 
 ### Added

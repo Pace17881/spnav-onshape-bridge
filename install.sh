@@ -41,6 +41,15 @@ cp spnav-onshape-bridge "$BIN_DIR/"
 echo "==> Installing systemd --user unit"
 mkdir -p "$UNIT_DIR"
 cp contrib/systemd/spnav-onshape-bridge.service "$UNIT_DIR/"
+# systemd never searches ~/.local/bin for a bare ExecStart= name (its
+# search path is fixed at compile time, Environment=PATH= doesn't affect
+# it), so point ExecStart= at the absolute path of the binary just installed.
+mkdir -p "$UNIT_DIR/spnav-onshape-bridge.service.d"
+cat >"$UNIT_DIR/spnav-onshape-bridge.service.d/local-bin.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=$BIN_DIR/spnav-onshape-bridge
+EOF
 systemctl --user daemon-reload
 # restart (not just enable --now): picks up unit-file changes immediately
 # even if a previous run of this script left it in a restart loop
